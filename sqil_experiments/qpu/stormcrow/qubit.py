@@ -135,8 +135,8 @@ class StormcrowParameters(QuantumParameters):
 
     # Current parameters
     current: float | None = None
-    hf_current: float = None
-    zf_current: float = None
+    half_flux_current: float = None
+    flux_period_current: float = None
 
     # Model parameters
     model_params: dict = None
