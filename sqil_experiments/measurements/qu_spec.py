@@ -40,8 +40,6 @@ def create_experiment(
     # Define the custom options for the experiment
     opts = QuSpecOptions() if options is None else options
 
-    sweep_per_qubit = sweeps_per_quantum_element(qubits, frequencies)
-
     qop = qpu.quantum_operations
     max_measure_section_length = qop.measure_section_length(qubits)
     with dsl.acquire_loop_rt(
@@ -52,21 +50,30 @@ def create_experiment(
         repetition_time=opts.repetition_time,
         reset_oscillator_phase=opts.reset_oscillator_phase,
     ):
-        for q, q_frequencies in sweep_per_qubit:
+        for q, q_frequencies in sweeps_per_quantum_element(qubits, frequencies):
             with dsl.sweep(
                 name=f"freqs_{q.uid}",
                 parameter=SweepParameter(f"frequency_{q.uid}", q_frequencies),
+                # chunk_count=opts.chunk_count,
+                # auto_chunking=opts.auto_chunking,
             ) as frequency:
-                with dsl.section(name="drive", alignment=SectionAlignment.RIGHT):
+                with dsl.section(
+                    name="excitation",
+                    alignment=SectionAlignment.RIGHT,
+                    on_system_grid=True,
+                ):
                     qop.prepare_state.omit_section(q, state=transition[:-1])
                     qop.set_frequency(q, frequency, transition=transition)
                     qop.qubit_spectroscopy_drive(q, transition=transition)
+                with dsl.section(
+                    name="measurement",
+                    alignment=SectionAlignment.LEFT,
+                    on_system_grid=True,
+                    length=max_measure_section_length,
+                ):
                     sec = qop.measure(q, dsl.handles.result_handle(q.uid))
-                    # we fix the length of the measure section to the longest section among
-                    # the qubits to allow the qubits to have different readout and/or
-                    # integration lengths.
-                    sec.length = max_measure_section_length
-                    qop.passive_reset(q, delay=opts.spectroscopy_reset_delay)
+
+                qop.passive_reset(q, delay=opts.spectroscopy_reset_delay)
 
 
 class QuSpec(ExperimentHandler):
@@ -87,7 +94,7 @@ class QuSpec(ExperimentHandler):
     ):
         qu_ids = make_iterable(qu_ids)
         qubits = [self.qpu[qu_id] for qu_id in qu_ids]
-        if np.array(frequencies).ndim == 1:
+        if not all(not isinstance(x, (list, tuple)) for x in frequencies):
             frequencies = [frequencies]
         return create_experiment(
             self.qpu, qubits, frequencies, options=options, transition=transition
