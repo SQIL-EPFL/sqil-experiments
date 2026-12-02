@@ -144,7 +144,6 @@ def qu_spec_analysis(
             is_wide_range = x_data[-1] - x_data[0] > 200e6
             mag, phase = np.abs(y_data), np.unwrap(np.angle(y_data))
             fit_res, trace = find_shared_peak(x_data, mag, phase, full_output=True)
-            fit_res = None
         except Exception as e:
             print(f"Error while fitting", e)
         if fit_res is not None:
