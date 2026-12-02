@@ -199,6 +199,23 @@ def analyze_ramsey(
                 "tab:red",
             )
 
+            # If only one oscillaton print the fitted frequency
+            # i.e. the frequency that needs to be summed or subtracted to the
+            # current qubit frequency to get the real qubit frequency
+            if best_fit.params_by_name.get(f"tau1") is None:
+                f_correction = best_fit.params_by_name.get("f0", np.nan)
+                anal_res.add_output({"f_correction": f_correction}, qu_id)
+                axs[0].text(
+                    0.70,
+                    0.95,
+                    r"$\Delta f_{"
+                    + transition
+                    + r"} = \pm$"
+                    + f"{f_correction/1e6:.4f} MHz",
+                    transform=axs[0].transAxes,
+                    verticalalignment="top",
+                )
+
         # Plot FFT
         x_fft, y_fft = compute_fft(x_data, proj)
         x_peaks, y_peaks = get_peaks(x_fft, y_fft)
@@ -284,11 +301,6 @@ def estimate_qubit_frequency(
         "possible_frequencies": (solution_low, solution_high),
     }
 
-    # Select the physical solution if sign is known
-    if guess_relation == "drive_above_qubit":
-        result["true_qubit_frequency"] = solution_low
-
-    elif guess_relation == "drive_below_qubit":
-        result["true_qubit_frequency"] = solution_high
+    ramsey_detuning - fitted_ramsey_freq
 
     return result
