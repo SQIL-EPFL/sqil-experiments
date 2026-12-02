@@ -10,7 +10,7 @@ from laboneq_applications.typing import QuantumElements, QubitSweepPoints
 from sqil_core.experiment import AnalysisResult, ExperimentHandler, multi_qubit_handler
 from sqil_core.utils import *
 
-from sqil_experiments.analysis.fit import find_shared_peak
+from sqil_experiments.analysis.fit import find_shared_peak, find_shared_peak_estimate
 
 
 @task_options(base_class=BaseExperimentOptions)
@@ -124,6 +124,11 @@ def qu_spec_analysis(
 
     fit_res = None
     qubit_params = enrich_qubit_params(qpu[qu_id]) if qpu else {}
+    # Id of parameter to update
+    if transition in ["aux", "helper"]:
+        param_id = f"{transition}_drive_frequency"
+    else:
+        param_id = f"resonance_frequency_{transition}"
 
     # Set plot style
     set_plot_style(plt)
@@ -139,15 +144,12 @@ def qu_spec_analysis(
             is_wide_range = x_data[-1] - x_data[0] > 200e6
             mag, phase = np.abs(y_data), np.unwrap(np.angle(y_data))
             fit_res, trace = find_shared_peak(x_data, mag, phase, full_output=True)
+            fit_res = None
         except Exception as e:
             print(f"Error while fitting", e)
         if fit_res is not None:
             # Save fit result and extract parameters
             anal_res.add_fit(fit_res, "Combined mag-phase fit", qu_id)
-            if transition in ["aux", "helper"]:
-                param_id = f"{transition}_drive_frequency"
-            else:
-                param_id = f"resonance_frequency_{transition}"
             anal_res.add_params({param_id: fit_res.params_by_name["x0"]}, qu_id)
             # Plot
             x_fit = np.linspace(x_data[0], x_data[-1], np.max([2000, len(x_data)]))
@@ -164,6 +166,13 @@ def qu_spec_analysis(
                 y_fit_phase = y_fit[len(x_fit) :]
                 axs[0].plot(x_fit * x_info.scale, y_fit_mag, color="tab:red")
                 axs[1].plot(x_fit * x_info.scale, y_fit_phase, color="tab:red")
+        else:  # Fit res is None
+            fr = find_shared_peak_estimate(x_data, y_data)
+            if fr is not None:
+                anal_res.add_params({param_id: fr}, qu_id)
+                for i in [0, 1]:
+                    axs[i].axvline(fr * x_info.scale, color="tab:red", linestyle="--")
+
     else:
         invert_sweep_axis = False
         if sweep_info[0].id == "current":

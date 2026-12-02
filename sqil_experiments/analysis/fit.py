@@ -1,5 +1,6 @@
 from typing import Literal
 
+import numpy as np
 import sqil_core as sqil
 from sqil_core.fit import FitQuality, FitResult
 
@@ -67,3 +68,34 @@ def find_shared_peak(freq, mag, phase, full_output=False) -> FitResult:
         selected_fit_trace = None
 
     return fit_res if not full_output else (fit_res, selected_fit_trace)
+
+
+def find_shared_peak_estimate(x_data, y_data) -> float:
+    """Use `sqil.fit.estimate_peak` on both mag and phase to find the frequency
+    of a spectroscopy peak.
+
+    If both peaks are within 1% of each other -> return the average of the two.
+
+    If the peaks found are not within 1% tolerance but one of
+    them is much taller than the other (1.5x), the taller peak is returned.
+
+    Otherwise returns None.
+    """
+    fr_mag, _, height_mag, *_ = sqil.fit.estimate_peak(x_data, np.abs(y_data))
+    fr_phase, _, height_phase, *_ = sqil.fit.estimate_peak(x_data, np.angle(y_data))
+
+    x_tol = 0.01
+    y_tol = 1.5
+
+    # Mag and phase peaks don't match
+    if fr_mag * (1 - x_tol) > fr_phase or fr_mag * (1 + x_tol) < fr_phase:
+        # Mag peak is much higher than phase peak
+        if height_mag > y_tol * height_phase:
+            return fr_mag
+        # Phase peak is much higher than mag peak
+        if height_phase > y_tol * height_mag:
+            return fr_phase
+        # Otherwise it's too uncertian
+        return None
+
+    return (fr_mag + fr_phase) / 2
