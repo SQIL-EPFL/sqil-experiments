@@ -110,6 +110,7 @@ class Ramsey(ExperimentHandler):
     db_schema = {
         "data": {"role": "data", "unit": "V", "scale": 1e3},
         "time": {"role": "x-axis", "unit": "s", "scale": 1e6},
+        "detuning": {"role": "exp-param", "unit": "Hz", "scale": 1e6},
     }
 
     def sequence(
@@ -142,6 +143,8 @@ def analyze_ramsey(
     qu_data, qu_info, datadict = get_data_and_info(datadict=datadict)
     x_data, y_data, sweeps = qu_data
     x_info, y_info, sweep_info = qu_info
+
+    detuning, detuning_info = get_exp_param(datadict, "detuning")
 
     fit_res, fig = None, None
     qubit_params = enrich_qubit_params(qpu[qu_id]) if qpu else {}
@@ -234,3 +237,58 @@ def analyze_ramsey(
     )
 
     return anal_res
+
+
+def estimate_qubit_frequency(
+    guessed_freq,
+    ramsey_detuning,
+    fitted_ramsey_freq,
+    guess_relation=None,
+):
+    """
+    Estimate the true qubit frequency from a Ramsey experiment.
+
+    Parameters
+    ----------
+    guessed_freq : float
+        Initial guessed qubit frequency [Hz]
+
+    ramsey_detuning : float
+        Intentional detuning applied during Ramsey [Hz]
+
+    fitted_ramsey_freq : float
+        Ramsey oscillation frequency from fit [Hz]
+
+    guess_relation : str or None
+        Optional:
+            'drive_above_qubit'
+            'drive_below_qubit'
+            None
+
+        If None, both solutions are returned.
+
+    Returns
+    -------
+    dict
+    """
+
+    # Frequency used to drive the Ramsey experiment
+    drive_freq = guessed_freq + ramsey_detuning
+
+    # Two mathematically possible solutions
+    solution_low = drive_freq - fitted_ramsey_freq
+    solution_high = drive_freq + fitted_ramsey_freq
+
+    result = {
+        "drive_frequency": drive_freq,
+        "possible_frequencies": (solution_low, solution_high),
+    }
+
+    # Select the physical solution if sign is known
+    if guess_relation == "drive_above_qubit":
+        result["true_qubit_frequency"] = solution_low
+
+    elif guess_relation == "drive_below_qubit":
+        result["true_qubit_frequency"] = solution_high
+
+    return result

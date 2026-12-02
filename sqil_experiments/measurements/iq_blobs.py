@@ -84,7 +84,7 @@ class IQBlobs(ExperimentHandler):
 
     def on_before_experiment(self, *args, **kwargs):
         self.db_schema = {
-            "initial_states": {"role": "param"},
+            "initial_states": {"role": "exp-param"},
         }
         initial_states = self.run_args[0][0]
         for s in initial_states:
@@ -115,10 +115,7 @@ def analyze_iq_blobs(datadict, qpu=None, qu_id="q0", relevant_params=None, **kwa
     x_data, y_data, sweeps = qu_data
     x_info, y_info, sweep_info = qu_info
 
-    # Look at the entries in the db schema to extract the measured states
-    db_schema_keys = list(datadict["metadata"]["schema"].keys())
-    db_schema_keys.remove("initial_states")
-    states = db_schema_keys
+    states, _ = get_exp_param(datadict, "initial_states")
 
     fit_res, fig = None, None
     qubit_params = enrich_qubit_params(qpu[qu_id]) if qpu else {}
