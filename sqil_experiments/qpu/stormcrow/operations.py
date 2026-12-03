@@ -378,7 +378,7 @@ class StormcrowOperations(dsl.QuantumOperations):
         elif state == "f":
             state = "t2"
 
-        if state == "t0":
+        if state in ["t0", "f0"]:
             pass
         elif state == "t1":
             sec = self.x180(q, transition="t01")
@@ -390,7 +390,7 @@ class StormcrowOperations(dsl.QuantumOperations):
             sec.alignment = SectionAlignment.RIGHT
         else:
             raise ValueError(
-                f"Only states t0, t1 and t2 can be prepared, not {state!r}"
+                f"Only states t0, t1, t2 and f0 can be prepared, not {state!r}"
             )
 
     @dsl.quantum_operation
