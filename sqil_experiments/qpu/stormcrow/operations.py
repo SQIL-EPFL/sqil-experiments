@@ -123,7 +123,7 @@ class StormcrowOperations(dsl.QuantumOperations):
             signal_line, _ = q.transition_parameters(transition)
             if transition == "aux":
                 lo_frequency = q.parameters.aux_lo_frequency
-            elif transition == "hdawg":
+            elif transition == "f01":
                 lo_frequency = 0
             else:
                 lo_frequency = q.parameters.drive_lo_frequency
