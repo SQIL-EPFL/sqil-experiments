@@ -413,7 +413,7 @@ class StormcrowOperations(dsl.QuantumOperations):
             if modifier is None:
                 delay = q.parameters.reset_delay_length
             elif modifier == "aux":
-                q.parameters.aux_reset_delay_length
+                delay = q.parameters.aux_reset_delay_length
             else:
                 raise ValueError("Modifier must be `None`, `aux` or `reset`.")
         self.delay.omit_section(q, time=delay)

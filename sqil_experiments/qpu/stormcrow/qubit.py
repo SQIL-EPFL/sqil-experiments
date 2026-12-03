@@ -228,7 +228,7 @@ class Stormcrow(QuantumElement):
             raise ValueError(
                 f"Transition {transition!r} is not one of None, 't01', 't12', 'f01', 'aux' or 'helper'.",
             )
-        elif transition == "hdawg":
+        elif transition == "f01":
             line = "hdawg"
             param_keys = ["amplitude_pi", "amplitude_pi2", "length", "pulse"]
         else:
