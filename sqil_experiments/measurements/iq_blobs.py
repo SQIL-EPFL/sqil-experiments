@@ -6,7 +6,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 from laboneq import workflow
 from laboneq.simple import AveragingMode, Experiment, SectionAlignment, dsl
-from laboneq_applications.core import validation
+from laboneq_applications.conversion import sweeps_per_quantum_element
 from laboneq_applications.experiments.options import BaseExperimentOptions
 from sqil_core.experiment import AnalysisResult, ExperimentHandler, multi_qubit_handler
 from sqil_core.utils import *
@@ -34,13 +34,13 @@ def create_experiment(
 ) -> Experiment:
     # Define the custom options for the experiment
     opts = IQBlobsOptions() if options is None else options
-    qubits = validation.validate_and_convert_qubits_sweeps(qubits)
+    # sweep_per_qubit = sweeps_per_quantum_element(qubits)
 
     # We will fix the length of the measure section to the longest section among
     # the qubits to allow the qubits to have different readout and/or
     # integration lengths.
-    max_measure_section_length = qpu.measure_section_length(qubits)
     qop = qpu.quantum_operations
+    max_measure_section_length = qop.measure_section_length(qubits)
     with dsl.acquire_loop_rt(
         count=opts.count,
         averaging_mode=opts.averaging_mode,
@@ -84,7 +84,7 @@ class IQBlobs(ExperimentHandler):
 
     def on_before_experiment(self, *args, **kwargs):
         self.db_schema = {
-            "initial_states": {"role": "param"},
+            "initial_states": {"role": "exp-param"},
         }
         initial_states = self.run_args[0][0]
         for s in initial_states:
@@ -115,10 +115,7 @@ def analyze_iq_blobs(datadict, qpu=None, qu_id="q0", relevant_params=None, **kwa
     x_data, y_data, sweeps = qu_data
     x_info, y_info, sweep_info = qu_info
 
-    # Look at the entries in the db schema to extract the measured states
-    db_schema_keys = list(datadict["metadata"]["schema"].keys())
-    db_schema_keys.remove("initial_states")
-    states = db_schema_keys
+    states, _ = get_exp_param(datadict, "initial_states")
 
     fit_res, fig = None, None
     qubit_params = enrich_qubit_params(qpu[qu_id]) if qpu else {}
@@ -156,6 +153,20 @@ def analyze_iq_blobs(datadict, qpu=None, qu_id="q0", relevant_params=None, **kwa
         ax.set_xlabel("In-phase [mV]")
         ax.set_ylabel("Quadrature [mV]")
         ax.legend()
+    elif has_sweeps and len(states) == 3:  # one is the sweep
+        states.remove("sweep0")
+        fig, ax = plt.subplots(1, 1)
+        anal_res.add_figure(fig, "fig", qu_id)
+        distances = np.nan * np.zeros(len(sweeps[0]))
+        for i in range(len(sweeps[0])):
+            g = 1e3 * datadict.get(states[0], np.nan)
+            e = 1e3 * datadict.get(states[1], np.nan)
+            m_gi, m_gq = np.median(g[i, :].real), np.median(g[i, :].imag)
+            m_ei, m_eq = np.median(e[i, :].real), np.median(e[i, :].imag)
+            distances[i] = np.hypot(m_gi - m_ei, m_gq - m_eq)
+        ax.plot(sweeps[0] * sweep_info[0].scale, distances, "o-")
+        ax.set_xlabel(sweep_info[0].name_and_unit)
+        ax.set_ylabel("IQ distance [mV]")
 
     finalize_plot(
         fig,

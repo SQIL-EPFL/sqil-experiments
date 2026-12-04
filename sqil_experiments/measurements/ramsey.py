@@ -9,7 +9,10 @@ from laboneq.dsl.enums import AveragingMode
 from laboneq.dsl.quantum import QPU
 from laboneq.simple import Experiment, SectionAlignment, SweepParameter, dsl
 from laboneq_applications.analysis.ramsey import validate_and_convert_detunings
-from laboneq_applications.core import validation
+from laboneq_applications.conversion import (
+    as_quantum_element_list,
+    sweeps_per_quantum_element,
+)
 from laboneq_applications.experiments.options import TuneupExperimentOptions
 from sqil_core.experiment import AnalysisResult, ExperimentHandler, multi_qubit_handler
 from sqil_core.utils import *
@@ -28,25 +31,23 @@ def create_experiment(
     delays: QubitSweepPoints,
     detunings: float | Sequence[float] | None = None,
     options: TuneupExperimentOptions | None = None,
+    transition: str = "ge",
 ) -> Experiment:
     # Define the custom options for the experiment
     opts = TuneupExperimentOptions() if options is None else options
-    qubits, delays = validation.validate_and_convert_qubits_sweeps(qubits, delays)
+
+    qubits = as_quantum_element_list(qubits)
     detunings = validate_and_convert_detunings(qubits, detunings)
-    if (
-        opts.use_cal_traces
-        and AveragingMode(opts.averaging_mode) == AveragingMode.SEQUENTIAL
-    ):
-        raise ValueError(
-            "'AveragingMode.SEQUENTIAL' (or {AveragingMode.SEQUENTIAL}) cannot be used "
-            "with calibration traces because the calibration traces are added "
-            "outside the sweep."
-        )
+
+    qop = qpu.quantum_operations
+    # We will fix the length of the measure section to the longest section among
+    # the qubits to allow the qubits to have different readout and/or
+    # integration lengths.
+    max_measure_section_length = qop.measure_section_length(qubits)
 
     swp_delays = []
     swp_phases = []
-    for i, q in enumerate(qubits):
-        q_delays = delays[i]
+    for i, (q, q_delays) in enumerate(sweeps_per_quantum_element(qubits, delays)):
         swp_delays += [
             SweepParameter(
                 uid=f"wait_time_{q.uid}",
@@ -66,11 +67,6 @@ def create_experiment(
             ),
         ]
 
-    # We will fix the length of the measure section to the longest section among
-    # the qubits to allow the qubits to have different readout and/or
-    # integration lengths.
-    max_measure_section_length = qpu.measure_section_length(qubits)
-    qop = qpu.quantum_operations
     with dsl.acquire_loop_rt(
         count=opts.count,
         averaging_mode=opts.averaging_mode,
@@ -82,6 +78,8 @@ def create_experiment(
         with dsl.sweep(
             name="ramsey_sweep",
             parameter=swp_delays + swp_phases,
+            # chunk_count=opts.chunk_count,
+            # auto_chunking=opts.auto_chunking,
         ):
             if opts.active_reset:
                 qop.active_reset(
@@ -92,10 +90,12 @@ def create_experiment(
                 )
             with dsl.section(name="main", alignment=SectionAlignment.RIGHT):
                 with dsl.section(name="main_drive", alignment=SectionAlignment.RIGHT):
-                    for q, wait_time, phase in zip(qubits, swp_delays, swp_phases):
-                        qop.prepare_state.omit_section(q, opts.transition[0])
+                    for q, wait_time, phase in zip(
+                        qubits, swp_delays, swp_phases, strict=False
+                    ):
+                        qop.prepare_state.omit_section(q, transition[:-1])
                         qop.ramsey.omit_section(
-                            q, wait_time, phase, transition=opts.transition
+                            q, wait_time, phase, transition=transition
                         )
                 with dsl.section(name="main_measure", alignment=SectionAlignment.LEFT):
                     for q in qubits:
@@ -103,15 +103,6 @@ def create_experiment(
                         # Fix the length of the measure section
                         sec.length = max_measure_section_length
                         qop.passive_reset(q)
-        if opts.use_cal_traces:
-            qop.calibration_traces.omit_section(
-                qubits=qubits,
-                states=opts.cal_states,
-                active_reset=opts.active_reset,
-                active_reset_states=opts.active_reset_states,
-                active_reset_repetitions=opts.active_reset_repetitions,
-                measure_section_length=max_measure_section_length,
-            )
 
 
 class Ramsey(ExperimentHandler):
@@ -119,12 +110,23 @@ class Ramsey(ExperimentHandler):
     db_schema = {
         "data": {"role": "data", "unit": "V", "scale": 1e3},
         "time": {"role": "x-axis", "unit": "s", "scale": 1e6},
-        # "detuning": {"role": "param", "unit": "Hz", "scale": 1e-6}, is this scale correct for Hz?
+        "detuning": {"role": "exp-param", "unit": "Hz", "scale": 1e6},
     }
 
-    def sequence(self, time, detuning, qu_ids=["q0"], options=None, *args, **kwargs):
+    def sequence(
+        self,
+        time,
+        detuning,
+        qu_ids=["q0"],
+        options=None,
+        transition="ge",
+        *args,
+        **kwargs,
+    ):
         qubits = [self.qpu[qu_id] for qu_id in qu_ids]
-        return create_experiment(self.qpu, qubits, time, detuning, options=options)
+        return create_experiment(
+            self.qpu, qubits, time, detuning, options=options, transition=transition
+        )
 
     def analyze(self, path, *args, **kwargs):
         return analyze_ramsey(path=path, **kwargs)
@@ -141,6 +143,8 @@ def analyze_ramsey(
     qu_data, qu_info, datadict = get_data_and_info(datadict=datadict)
     x_data, y_data, sweeps = qu_data
     x_info, y_info, sweep_info = qu_info
+
+    detuning, detuning_info = get_exp_param(datadict, "detuning")
 
     fit_res, fig = None, None
     qubit_params = enrich_qubit_params(qpu[qu_id]) if qpu else {}
@@ -213,6 +217,23 @@ def analyze_ramsey(
                 "tab:red",
             )
 
+            # If only one oscillaton print the fitted frequency
+            # i.e. the frequency that needs to be summed or subtracted to the
+            # current qubit frequency to get the real qubit frequency
+            if best_fit.params_by_name.get(f"tau1") is None:
+                f_correction = best_fit.params_by_name.get("f0", np.nan)
+                anal_res.add_output({"f_correction": f_correction}, qu_id)
+                axs[0].text(
+                    0.70,
+                    0.95,
+                    r"$\Delta f_{"
+                    + transition
+                    + r"} = \pm$"
+                    + f"{f_correction/1e6:.4f} MHz",
+                    transform=axs[0].transAxes,
+                    verticalalignment="top",
+                )
+
         # Plot FFT
         x_fft, y_fft = compute_fft(x_data, proj)
         x_peaks, y_peaks = get_peaks(x_fft, y_fft)
@@ -251,3 +272,53 @@ def analyze_ramsey(
     )
 
     return anal_res
+
+
+def estimate_qubit_frequency(
+    guessed_freq,
+    ramsey_detuning,
+    fitted_ramsey_freq,
+    guess_relation=None,
+):
+    """
+    Estimate the true qubit frequency from a Ramsey experiment.
+
+    Parameters
+    ----------
+    guessed_freq : float
+        Initial guessed qubit frequency [Hz]
+
+    ramsey_detuning : float
+        Intentional detuning applied during Ramsey [Hz]
+
+    fitted_ramsey_freq : float
+        Ramsey oscillation frequency from fit [Hz]
+
+    guess_relation : str or None
+        Optional:
+            'drive_above_qubit'
+            'drive_below_qubit'
+            None
+
+        If None, both solutions are returned.
+
+    Returns
+    -------
+    dict
+    """
+
+    # Frequency used to drive the Ramsey experiment
+    drive_freq = guessed_freq + ramsey_detuning
+
+    # Two mathematically possible solutions
+    solution_low = drive_freq - fitted_ramsey_freq
+    solution_high = drive_freq + fitted_ramsey_freq
+
+    result = {
+        "drive_frequency": drive_freq,
+        "possible_frequencies": (solution_low, solution_high),
+    }
+
+    ramsey_detuning - fitted_ramsey_freq
+
+    return result

@@ -8,7 +8,7 @@ import sqil_core.fit as fit
 from laboneq.dsl.enums import AveragingMode
 from laboneq.dsl.quantum import QPU
 from laboneq.simple import Experiment, SectionAlignment, SweepParameter, dsl
-from laboneq_applications.core import validation
+from laboneq_applications.conversion import sweeps_per_quantum_element
 from laboneq_applications.experiments.options import TuneupExperimentOptions
 from sqil_core.experiment import AnalysisResult, ExperimentHandler, multi_qubit_handler
 from sqil_core.utils import *
@@ -24,10 +24,11 @@ def create_experiment(
     qubits: QuantumElements,
     delays: QubitSweepPoints,
     options: TuneupExperimentOptions | None = None,
+    transition="ge",
 ) -> Experiment:
     # Define the custom options for the experiment
     opts = TuneupExperimentOptions() if options is None else options
-    qubits, delays = validation.validate_and_convert_qubits_sweeps(qubits, delays)
+    sweep_per_qubit = sweeps_per_quantum_element(qubits, delays)
     if (
         opts.use_cal_traces
         and AveragingMode(opts.averaging_mode) == AveragingMode.SEQUENTIAL
@@ -40,13 +41,13 @@ def create_experiment(
 
     delays_sweep_pars = [
         SweepParameter(f"delays_{q.uid}", q_delays, axis_name=f"{q.uid}")
-        for q, q_delays in zip(qubits, delays)
+        for q, q_delays in sweep_per_qubit
     ]
     # We will fix the length of the measure section to the longest section among
     # the qubits to allow the qubits to have different readout and/or
     # integration lengths.
-    max_measure_section_length = qpu.measure_section_length(qubits)
     qop = qpu.quantum_operations
+    max_measure_section_length = qop.measure_section_length(qubits)
     with dsl.acquire_loop_rt(
         count=opts.count,
         averaging_mode=opts.averaging_mode,
@@ -72,8 +73,8 @@ def create_experiment(
                     alignment=SectionAlignment.RIGHT,
                 ):
                     for q, delay in zip(qubits, delays_sweep_pars):
-                        qop.prepare_state.omit_section(q, opts.transition[0])
-                        sec = qop.x180(q, transition=opts.transition)
+                        qop.prepare_state.omit_section(q, transition[:-1])
+                        sec = qop.x180(q, transition=transition)
                         sec.alignment = SectionAlignment.RIGHT
                         qop.delay(q, time=delay)
                 with dsl.section(name="main_measure", alignment=SectionAlignment.LEFT):
@@ -100,9 +101,11 @@ class T1(ExperimentHandler):
         "time": {"role": "x-axis", "unit": "s", "scale": 1e6},
     }
 
-    def sequence(self, time, qu_ids=0, options=None, *args, **kwargs):
+    def sequence(self, time, qu_ids=0, options=None, transition="ge", *args, **kwargs):
         qubits = [self.qpu[qu_id] for qu_id in qu_ids]
-        return create_experiment(self.qpu, qubits, time, options=options)
+        return create_experiment(
+            self.qpu, qubits, time, transition=transition, options=options
+        )
 
     def analyze(self, path, *args, **kwargs):
         return analyze_T1(path=path, **kwargs)

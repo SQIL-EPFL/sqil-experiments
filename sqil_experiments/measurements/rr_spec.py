@@ -115,7 +115,7 @@ def rr_spec_analysis(
     qu_id="q0",
     qpu=None,
     at_sweep_idx=None,
-    relevant_params=ONE_TONE_PARAMS,
+    relevant_params=["readout_amplitude", "readout_length"],
     **kwargs,
 ) -> AnalysisResult:
     # Prepare analysis result object
@@ -177,9 +177,16 @@ def rr_spec_analysis(
                 sub_anal_res = analyze_rr_magnitude(qu_data, qu_info, axs, qu_id)
                 anal_res.update(sub_anal_res)
                 fit_res = sub_anal_res.get_fit("Magnitude squared fit", qu_id)
+                fit_res = None
             except Exception as e2:
                 print(f"Error fitting the magnitude:", e2)
-                fit_res = None
+                try:
+                    sub_anal_res = find_rr_peak(qu_data, qu_info, axs, qu_id)
+                    anal_res.update(sub_anal_res)
+                    fit_res = None
+                except Exception as e3:
+                    print(f"Error finding peak", e3)
+                    fit_res = None
     elif has_sweeps:
         invert_sweep_axis = False
         if sweep_info[0].id == "current":
@@ -284,6 +291,24 @@ def analyze_rr_magnitude(qu_data, qu_info, axs, qu_id) -> AnalysisResult:
     x_fit = np.linspace(x_data[0], x_data[-1], np.max([2000, len(x_data)]))
     y_fit = np.sqrt(fit_res.predict(x_fit)) * np.max(np.abs(y_data))
     axs[1].plot(x_fit * x_info.scale, y_fit * y_info.scale, color="tab:red")
+
+    return anal_res
+
+
+def find_rr_peak(qu_data, qu_info, axs, qu_id) -> AnalysisResult:
+    """Simple peak finder algorithm to find the resonance frequency."""
+    anal_res = AnalysisResult()
+
+    x_data, y_data, _ = qu_data
+    x_info, y_info, _ = qu_info
+
+    fr, *_ = sqil.fit.estimate_peak(x_data, np.abs(y_data))
+
+    anal_res.add_params({"readout_resonator_frequency": fr}, qu_id)
+
+    # Plot
+    axs[1].axvline(fr * x_info.scale, color="tab:red", linestyle="--")
+    # axs[1].plot(x_fit * x_info.scale, y_fit * y_info.scale, color="tab:red")
 
     return anal_res
 

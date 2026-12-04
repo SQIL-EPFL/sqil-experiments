@@ -4,13 +4,13 @@ from laboneq.dsl.enums import AcquisitionType, AveragingMode
 from laboneq.dsl.quantum.qpu import QPU
 from laboneq.simple import Experiment, SectionAlignment, SweepParameter, dsl
 from laboneq.workflow import option_field, task_options
-from laboneq_applications.core.validation import validate_and_convert_qubits_sweeps
+from laboneq_applications.conversion import sweeps_per_quantum_element
 from laboneq_applications.experiments.options import BaseExperimentOptions
 from laboneq_applications.typing import QuantumElements, QubitSweepPoints
 from sqil_core.experiment import AnalysisResult, ExperimentHandler, multi_qubit_handler
 from sqil_core.utils import *
 
-from sqil_experiments.analysis.fit import find_shared_peak
+from sqil_experiments.analysis.fit import find_shared_peak, find_shared_peak_estimate
 
 
 @task_options(base_class=BaseExperimentOptions)
@@ -40,10 +40,8 @@ def create_experiment(
     # Define the custom options for the experiment
     opts = QuSpecOptions() if options is None else options
 
-    qubits, frequencies = validate_and_convert_qubits_sweeps(qubits, frequencies)
-
-    max_measure_section_length = qpu.measure_section_length(qubits)
     qop = qpu.quantum_operations
+    max_measure_section_length = qop.measure_section_length(qubits)
     with dsl.acquire_loop_rt(
         count=opts.count,
         averaging_mode=opts.averaging_mode,
@@ -52,21 +50,30 @@ def create_experiment(
         repetition_time=opts.repetition_time,
         reset_oscillator_phase=opts.reset_oscillator_phase,
     ):
-        for q, q_frequencies in zip(qubits, frequencies):
+        for q, q_frequencies in sweeps_per_quantum_element(qubits, frequencies):
             with dsl.sweep(
                 name=f"freqs_{q.uid}",
                 parameter=SweepParameter(f"frequency_{q.uid}", q_frequencies),
+                # chunk_count=opts.chunk_count,
+                # auto_chunking=opts.auto_chunking,
             ) as frequency:
-                with dsl.section(name="drive", alignment=SectionAlignment.RIGHT):
-                    qop.prepare_state.omit_section(q, state=transition[0])
+                with dsl.section(
+                    name="excitation",
+                    alignment=SectionAlignment.RIGHT,
+                    on_system_grid=True,
+                ):
+                    qop.prepare_state.omit_section(q, state=transition[:-1])
                     qop.set_frequency(q, frequency, transition=transition)
                     qop.qubit_spectroscopy_drive(q, transition=transition)
+                with dsl.section(
+                    name="measurement",
+                    alignment=SectionAlignment.LEFT,
+                    on_system_grid=True,
+                    length=max_measure_section_length,
+                ):
                     sec = qop.measure(q, dsl.handles.result_handle(q.uid))
-                    # we fix the length of the measure section to the longest section among
-                    # the qubits to allow the qubits to have different readout and/or
-                    # integration lengths.
-                    sec.length = max_measure_section_length
-                    qop.passive_reset(q, delay=opts.spectroscopy_reset_delay)
+
+                qop.passive_reset(q, delay=opts.spectroscopy_reset_delay)
 
 
 class QuSpec(ExperimentHandler):
@@ -87,7 +94,7 @@ class QuSpec(ExperimentHandler):
     ):
         qu_ids = make_iterable(qu_ids)
         qubits = [self.qpu[qu_id] for qu_id in qu_ids]
-        if np.array(frequencies).ndim == 1:
+        if not all(not isinstance(x, (list, tuple)) for x in frequencies):
             frequencies = [frequencies]
         return create_experiment(
             self.qpu, qubits, frequencies, options=options, transition=transition
@@ -117,6 +124,11 @@ def qu_spec_analysis(
 
     fit_res = None
     qubit_params = enrich_qubit_params(qpu[qu_id]) if qpu else {}
+    # Id of parameter to update
+    if transition in ["aux", "helper"]:
+        param_id = f"{transition}_drive_frequency"
+    else:
+        param_id = f"resonance_frequency_{transition}"
 
     # Set plot style
     set_plot_style(plt)
@@ -137,7 +149,6 @@ def qu_spec_analysis(
         if fit_res is not None:
             # Save fit result and extract parameters
             anal_res.add_fit(fit_res, "Combined mag-phase fit", qu_id)
-            param_id = f"resonance_frequency_{transition}"
             anal_res.add_params({param_id: fit_res.params_by_name["x0"]}, qu_id)
             # Plot
             x_fit = np.linspace(x_data[0], x_data[-1], np.max([2000, len(x_data)]))
@@ -154,6 +165,13 @@ def qu_spec_analysis(
                 y_fit_phase = y_fit[len(x_fit) :]
                 axs[0].plot(x_fit * x_info.scale, y_fit_mag, color="tab:red")
                 axs[1].plot(x_fit * x_info.scale, y_fit_phase, color="tab:red")
+        else:  # Fit res is None
+            fr = find_shared_peak_estimate(x_data, y_data)
+            if fr is not None:
+                anal_res.add_params({param_id: fr}, qu_id)
+                for i in [0, 1]:
+                    axs[i].axvline(fr * x_info.scale, color="tab:red", linestyle="--")
+
     else:
         invert_sweep_axis = False
         if sweep_info[0].id == "current":

@@ -13,8 +13,8 @@ from laboneq.contrib.example_helpers.generate_device_setup import (
 from laboneq.dsl.quantum import QPU
 from sqil_core.experiment import bind_instrument_qubit
 
-from sqil_experiments.qpu.sqil_transmon.operations import SqilTransmonOperations
-from sqil_experiments.qpu.sqil_transmon.qubit import SqilTransmon
+from sqil_experiments.qpu.stormcrow.operations import StormcrowOperations
+from sqil_experiments.qpu.stormcrow.qubit import Stormcrow
 
 # TODO: update cooldown name
 data_folder_name = "my_cooldown"
@@ -57,8 +57,8 @@ def generate_zi_setup():
 
 
 def generate_qpu(zi_setup):
-    qubits = SqilTransmon.from_device_setup(zi_setup)
-    quantum_operations = SqilTransmonOperations()
+    qubits = Stormcrow.from_device_setup(zi_setup)
+    quantum_operations = StormcrowOperations()
     qpu = QPU(qubits, quantum_operations)
 
     # Set required qubit parameters
