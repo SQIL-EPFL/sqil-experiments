@@ -173,7 +173,7 @@ def analyze_ramsey(
                 fit_res = None
             if fit_res is not None:
                 if n == 1:
-                    init_freq = fit_res.params_by_name["T0"]
+                    init_freq = fit_res.params_by_name["f0"]
                 anal_res.add_fit(fit_res, f"{n} oscillations", qu_id)
                 if best_fit is None:
                     best_fit = fit_res
