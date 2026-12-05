@@ -160,10 +160,10 @@ def analyze_dispersive_shift(
         anal_res_e = rr_spec_analysis(datadict=datadict, qpu=qpu, qu_id=qu_id)
 
         # Extract resonance frequencies
-        fr_g = anal_res_g.updated_params.get("q0", {}).get(
+        fr_g = anal_res_g.updated_params.get(qu_id, {}).get(
             "readout_resonator_frequency", None
         )
-        fr_e = anal_res_e.updated_params.get("q0", {}).get(
+        fr_e = anal_res_e.updated_params.get(qu_id, {}).get(
             "readout_resonator_frequency", None
         )
         # Add fits to new result
@@ -180,11 +180,11 @@ def analyze_dispersive_shift(
 
         # Plotting
         # Grab all Line2D objects from ax1 and ax2
-        g_lines = anal_res_g.figures["q0_fig"].axes[1].get_lines()
-        e_lines = anal_res_e.figures["q0_fig"].axes[1].get_lines()
+        g_lines = anal_res_g.figures[f"{qu_id}_fig"].axes[1].get_lines()
+        e_lines = anal_res_e.figures[f"{qu_id}_fig"].axes[1].get_lines()
         # Extract x and y labels
-        x_label = anal_res_g.figures["q0_fig"].axes[2].get_xlabel()
-        y_label = anal_res_g.figures["q0_fig"].axes[1].get_ylabel()
+        x_label = anal_res_g.figures[f"{qu_id}_fig"].axes[2].get_xlabel()
+        y_label = anal_res_g.figures[f"{qu_id}_fig"].axes[1].get_ylabel()
         # Close figures
         plt.close("all")
 
@@ -195,7 +195,13 @@ def analyze_dispersive_shift(
             ax.plot(lines[0].get_xdata(), lines[0].get_ydata(), "o", label=lab)
             # Plot fit
             if len(lines) > 1:
-                ax.plot(lines[1].get_xdata(), lines[1].get_ydata(), color="tab:red")
+                x_fit = lines[1].get_xdata()
+                y_fit = lines[1].get_ydata()
+                if np.array_equal(y_fit, [0, 1]):
+                    ax.axvline(x_fit[0], color="tab:red")
+                    ax.axvline(x_fit[1], color="tab:red")
+                else:
+                    ax.plot(x_fit, y_fit, color="tab:red")
 
         # Draw two vertical lines
         if fr_g and fr_e:
