@@ -119,6 +119,7 @@ class StormcrowParameters(QuantumParameters):
     # qubit-resonator coupling parameters
     qubit_resonator_coupling_strength_g: float = 0
     t01_chi_shift: float = 0
+    f01_chi_shift: float = 0
 
     # Reset parameters
     reset_delay_length: float | None = 200e-6
