@@ -133,7 +133,61 @@ def analyze_iq_blobs(datadict, qpu=None, qu_id="q0", relevant_params=None, **kwa
     edge_colors = {"g": "cyan", "e": "yellow", "f": "lime"}
 
     has_sweeps = y_data.ndim > 1
-    if not has_sweeps:
+    if not has_sweeps and len(states) == 2:
+        g = datadict.get(states[0], np.nan)
+        e = datadict.get(states[1], np.nan)
+        bins = 50
+
+        fig, (ax_iq, ax_hist) = plt.subplots(
+            1,
+            2,
+            figsize=(20, 8),
+            gridspec_kw={"width_ratios": [1, 1]},
+        )
+        anal_res.add_figure(fig, "fig", qu_id)
+
+        # Find optimal discrimination threshold
+        result = find_readout_threshold(g, e)
+        direction = result["direction"]
+        threshold = result["threshold"]
+
+        # IQ plane
+        for data, s in zip((g, e), states):
+            ax_iq.scatter(data.real, data.imag, s=8, alpha=0.1, color=blob_colors[s])
+            plot_IQ_ellipse(data, ax_iq, color=edge_colors[s], label=s, conf=0.99)
+        # Plot iscrimination boundary
+        perp = np.array([-direction[1], direction[0]])
+        # Project all IQ points onto the perpendicular direction
+        all_iq = np.column_stack(
+            [
+                np.concatenate([g.real, e.real]),
+                np.concatenate([g.imag, e.imag]),
+            ]
+        )
+        center = all_iq.mean(axis=0)
+        extent = np.ptp(all_iq @ perp) / 2
+        line = center[:, None] + perp[:, None] * np.array([-extent, extent])
+
+        ax_iq.plot(*line, "k--", label="Threshold")
+        ax_iq.set(xlabel="I [V]", ylabel="Q [V]", title="IQ plane")
+        ax_iq.set_aspect("equal")
+        ax_iq.legend()
+
+        # Projected histograms
+        for proj, s in zip((result["g_proj"], result["e_proj"]), states):
+            ax_hist.hist(
+                proj, bins=bins, density=True, alpha=0.5, color=blob_colors[s], label=s
+            )
+
+        ax_hist.axvline(threshold, color="k", ls="--", label="Threshold")
+        ax_hist.set(
+            xlabel="Projected IQ [V]",
+            ylabel="Probability density",
+            title=f"Readout fidelity {100 * result['fidelity']:.3f}%",
+        )
+        ax_hist.legend()
+
+    elif not has_sweeps and len(states) != 2:
         fig, ax = plt.subplots(1, 1, figsize=(12, 10))
         anal_res.add_figure(fig, "fig", qu_id)
 
@@ -153,20 +207,18 @@ def analyze_iq_blobs(datadict, qpu=None, qu_id="q0", relevant_params=None, **kwa
         ax.set_xlabel("In-phase [mV]")
         ax.set_ylabel("Quadrature [mV]")
         ax.legend()
-    elif has_sweeps and len(states) == 3:  # one is the sweep
-        states.remove("sweep0")
+    elif has_sweeps and len(states) == 2:
         fig, ax = plt.subplots(1, 1)
         anal_res.add_figure(fig, "fig", qu_id)
-        distances = np.nan * np.zeros(len(sweeps[0]))
+        fidelities = np.nan * np.zeros(len(sweeps[0]))
         for i in range(len(sweeps[0])):
-            g = 1e3 * datadict.get(states[0], np.nan)
-            e = 1e3 * datadict.get(states[1], np.nan)
-            m_gi, m_gq = np.median(g[i, :].real), np.median(g[i, :].imag)
-            m_ei, m_eq = np.median(e[i, :].real), np.median(e[i, :].imag)
-            distances[i] = np.hypot(m_gi - m_ei, m_gq - m_eq)
-        ax.plot(sweeps[0] * sweep_info[0].scale, distances, "o-")
+            g = datadict.get(states[0], np.nan)[i, :]
+            e = datadict.get(states[1], np.nan)[i, :]
+            res = find_readout_threshold(g, e)
+            fidelities[i] = res["fidelity"]
+        ax.plot(sweeps[0] * sweep_info[0].scale, fidelities, "o-")
         ax.set_xlabel(sweep_info[0].name_and_unit)
-        ax.set_ylabel("IQ distance [mV]")
+        ax.set_ylabel("Readout fidelity")
 
     finalize_plot(
         fig,
@@ -180,3 +232,39 @@ def analyze_iq_blobs(datadict, qpu=None, qu_id="q0", relevant_params=None, **kwa
     )
 
     return anal_res
+
+
+def find_readout_threshold(g, e):
+    g_iq = np.column_stack([g.real, g.imag])
+    e_iq = np.column_stack([e.real, e.imag])
+
+    # Find discrimination axis
+    direction = e_iq.mean(axis=0) - g_iq.mean(axis=0)
+    norm = np.linalg.norm(direction)
+
+    if norm < 1e-12:
+        raise ValueError("Cannot determine discrimination axis")
+
+    direction /= norm
+
+    # Project IQ data
+    g_proj = g_iq @ direction
+    e_proj = e_iq @ direction
+
+    # Find optimal threshold
+    thresholds = np.sort(np.concatenate([g_proj, e_proj]))
+
+    fidelities = np.array(
+        [0.5 * (np.mean(g_proj < t) + np.mean(e_proj >= t)) for t in thresholds]
+    )
+
+    best_idx = np.argmax(fidelities)
+    threshold = thresholds[best_idx]
+
+    return {
+        "threshold": threshold,
+        "direction": direction,
+        "g_proj": g_proj,
+        "e_proj": e_proj,
+        "fidelity": fidelities[best_idx],
+    }
