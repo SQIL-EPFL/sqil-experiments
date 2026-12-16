@@ -367,7 +367,7 @@ class StormcrowOperations(dsl.QuantumOperations):
             )
 
         # Detect auxiliary drive and skip
-        if state in ["aux", "helper"]:
+        if state in ["au", "he"]:  # aux, helper
             return
 
         # Fallback to usual naming convention
