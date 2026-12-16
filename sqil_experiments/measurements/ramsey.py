@@ -224,11 +224,11 @@ def analyze_ramsey(
                 f_correction = best_fit.params_by_name.get("f0", np.nan)
                 anal_res.add_output({"f_correction": f_correction}, qu_id)
                 axs[0].text(
-                    0.70,
+                    0.60,
                     0.95,
                     r"$\Delta f_{"
                     + transition
-                    + r"} = \pm$"
+                    + r"} = f_{detune} \pm$"
                     + f"{f_correction/1e6:.4f} MHz",
                     transform=axs[0].transAxes,
                     verticalalignment="top",
