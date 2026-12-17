@@ -1170,7 +1170,7 @@ class StormcrowOperations(dsl.QuantumOperations):
             for nr in range(number_resets):
                 with dsl.section(name=f"reset_{nr}"):
                     self.x180(q, transition="aux")
-                    self.passive_reset(q, aux=True)
+                    self.passive_reset(q, modifier="aux")
 
     @dsl.quantum_operation(broadcast=False)
     def calibration_traces(
