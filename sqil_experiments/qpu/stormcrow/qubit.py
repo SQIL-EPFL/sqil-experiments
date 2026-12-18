@@ -11,6 +11,13 @@ from laboneq.dsl.quantum import QuantumElement, QuantumParameters
 from laboneq.simple import dsl
 
 from sqil_experiments.measurements.helpers.laboneq import shfqa_power_calculator
+from sqil_experiments.measurements.helpers.utils import (
+    current_to_flux as _current_to_flux,
+)
+from sqil_experiments.measurements.helpers.utils import (
+    flux_to_current as _flux_to_current,
+)
+from sqil_experiments.qpu.stormcrow.model import StormcrowModel, stormcrow_parallel
 
 # Make sure to load custom pulses
 from .pulses import *
@@ -501,3 +508,41 @@ class Stormcrow(QuantumElement):
             sig_cal.range = self.parameters.hdawg_range
             calibration_items[self.signals["hdawg"]] = sig_cal
         return Calibration(calibration_items)
+
+    def predict(self, phi_ext, N_o=51, N_r=50, N_trunc=5, params=None):
+        if params is None:
+            mp = self.parameters.model_params
+            params = (
+                2
+                * np.pi
+                * np.array([mp["EC_s"], mp["EJ_t"], mp["EC_f"], mp["EJ_f"], mp["EL"]])
+            )
+
+        if isinstance(phi_ext, (list, np.ndarray)):
+            return stormcrow_parallel(
+                phi_ext,
+                N_o=N_o,
+                N_r=N_r,
+                params=params,
+                N_trunc=10,
+                ng=0.25,
+                label_states=True,
+                N_label_o=10,
+                N_label_r=10,
+                n_jobs=8,
+            )
+        else:
+            storm = StormcrowModel(
+                N_o=N_o, N_r=N_r, params=params, ng=0.25, N_trunc=N_trunc
+            )
+            return storm.at_flux(phi_ext)
+
+    def current_to_flux(self, curr, half_flux_curr, flux_period_curr=None):
+        if flux_period_curr is None:
+            flux_period_curr = self.parameters.flux_period_current
+        return _current_to_flux(curr, half_flux_curr, flux_period_curr)
+
+    def flux_to_current(self, flux, half_flux_curr, flux_period_curr=None):
+        if flux_period_curr is None:
+            flux_period_curr = self.parameters.flux_period_current
+        return _flux_to_current(flux, half_flux_curr, flux_period_curr)
