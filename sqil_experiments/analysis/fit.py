@@ -2,6 +2,7 @@ from typing import Literal
 
 import numpy as np
 import sqil_core as sqil
+from scipy.signal import find_peaks, savgol_filter
 from sqil_core.fit import FitQuality, FitResult
 
 
@@ -70,32 +71,130 @@ def find_shared_peak(freq, mag, phase, full_output=False) -> FitResult:
     return fit_res if not full_output else (fit_res, selected_fit_trace)
 
 
-def find_shared_peak_estimate(x_data, y_data) -> float:
-    """Use `sqil.fit.estimate_peak` on both mag and phase to find the frequency
-    of a spectroscopy peak.
-
-    If both peaks are within 1% of each other -> return the average of the two.
-
-    If the peaks found are not within 1% tolerance but one of
-    them is much taller than the other (1.5x), the taller peak is returned.
-
-    Otherwise returns None.
+def find_peak_candidates(
+    x_data: np.ndarray,
+    y_data: np.ndarray,
+    prominence_sigma: float = 4.0,
+    smooth_window: int = 7,
+) -> list[dict]:
     """
-    fr_mag, _, height_mag, *_ = sqil.fit.estimate_peak(x_data, np.abs(y_data))
-    fr_phase, _, height_phase, *_ = sqil.fit.estimate_peak(x_data, np.angle(y_data))
+    Find statistically significant peaks and dips.
 
-    x_tol = 0.01
-    y_tol = 1.5
+    Returns candidates sorted by prominence.
+    """
 
-    # Mag and phase peaks don't match
-    if fr_mag * (1 - x_tol) > fr_phase or fr_mag * (1 + x_tol) < fr_phase:
-        # Mag peak is much higher than phase peak
-        if height_mag > y_tol * height_phase:
-            return fr_mag
-        # Phase peak is much higher than mag peak
-        if height_phase > y_tol * height_mag:
-            return fr_phase
-        # Otherwise it's too uncertian
+    x = np.asarray(x_data)
+    y = np.asarray(y_data)
+
+    if len(x) < 5 or len(y) != len(x):
+        return []
+
+    if not np.all(np.isfinite(x)) or not np.all(np.isfinite(y)):
+        return []
+
+    # Smooth slightly to suppress isolated noise.
+    window = min(smooth_window, len(y) if len(y) % 2 else len(y) - 1)
+
+    if window >= 5:
+        y_smooth = savgol_filter(y, window, polyorder=2)
+    else:
+        y_smooth = y.copy()
+
+    # Estimate noise using residuals from the smoothed signal.
+    residual = y - y_smooth
+    noise = 1.4826 * np.median(np.abs(residual - np.median(residual)))
+
+    # Avoid a zero noise estimate.
+    noise = max(noise, np.finfo(float).eps)
+
+    candidates = []
+
+    for signal, is_peak in [
+        (y_smooth, True),
+        (-y_smooth, False),
+    ]:
+
+        indices, properties = find_peaks(
+            signal,
+            prominence=prominence_sigma * noise,
+        )
+
+        for i, prominence in zip(indices, properties["prominences"]):
+            candidates.append(
+                {
+                    "frequency": x[i],
+                    "prominence": prominence,
+                    "height": signal[i],
+                    "is_peak": is_peak,
+                    "index": i,
+                }
+            )
+
+    return sorted(
+        candidates,
+        key=lambda c: c["prominence"],
+        reverse=True,
+    )
+
+
+def find_shared_peak_estimate(
+    x_data: np.ndarray,
+    y_data: np.ndarray,
+    x_tol: float = 0.01,
+    prominence_sigma: float = 5.0,
+    min_relative_prominence: float = 0.5,
+) -> float | None:
+
+    mag = np.abs(y_data)
+    phase = np.unwrap(np.angle(y_data))
+
+    mag_candidates = find_peak_candidates(
+        x_data, mag, prominence_sigma=prominence_sigma
+    )
+
+    phase_candidates = find_peak_candidates(
+        x_data, phase, prominence_sigma=prominence_sigma
+    )
+
+    if not mag_candidates or not phase_candidates:
         return None
 
-    return (fr_mag + fr_phase) / 2
+    best_mag = mag_candidates[0]["prominence"]
+    best_phase = phase_candidates[0]["prominence"]
+
+    matches = []
+
+    for m in mag_candidates:
+        for p in phase_candidates:
+
+            # Reject candidates that are weak compared to
+            # the strongest candidate in their own signal.
+            if m["prominence"] < min_relative_prominence * best_mag:
+                continue
+
+            if p["prominence"] < min_relative_prominence * best_phase:
+                continue
+
+            frequency_scale = abs((m["frequency"] + p["frequency"]) / 2)
+
+            if frequency_scale == 0:
+                continue
+
+            relative_difference = abs(m["frequency"] - p["frequency"]) / frequency_scale
+
+            if relative_difference <= x_tol:
+                matches.append((m, p))
+
+    if not matches:
+        return None
+
+    # Prefer candidates that are strong in both signals.
+    best_match = max(
+        matches,
+        key=lambda pair: min(
+            pair[0]["prominence"] / best_mag,
+            pair[1]["prominence"] / best_phase,
+        ),
+    )
+
+    return (best_match[0]["frequency"] + best_match[1]["frequency"]) / 2
