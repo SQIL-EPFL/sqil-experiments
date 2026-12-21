@@ -524,9 +524,9 @@ class Stormcrow(QuantumElement):
                 N_o=N_o,
                 N_r=N_r,
                 params=params,
-                N_trunc=10,
+                N_trunc=N_trunc,
                 ng=0.25,
-                label_states=True,
+                label_states=False,
                 N_label_o=10,
                 N_label_r=10,
                 n_jobs=8,
@@ -537,12 +537,24 @@ class Stormcrow(QuantumElement):
             )
             return storm.at_flux(phi_ext)
 
-    def current_to_flux(self, curr, half_flux_curr, flux_period_curr=None):
+    def current_to_flux(self, curr, half_flux_curr=None, flux_period_curr=None):
+        if half_flux_curr is None:
+            half_flux_curr = self.parameters.half_flux_current
         if flux_period_curr is None:
             flux_period_curr = self.parameters.flux_period_current
         return _current_to_flux(curr, half_flux_curr, flux_period_curr)
 
-    def flux_to_current(self, flux, half_flux_curr, flux_period_curr=None):
+    def flux_to_current(self, flux, half_flux_curr=None, flux_period_curr=None):
+        if half_flux_curr is None:
+            half_flux_curr = self.parameters.half_flux_current
         if flux_period_curr is None:
             flux_period_curr = self.parameters.flux_period_current
         return _flux_to_current(flux, half_flux_curr, flux_period_curr)
+
+    def this_flux(self, half_flux_curr=None, flux_period_curr=None):
+        if half_flux_curr is None:
+            half_flux_curr = self.parameters.half_flux_current
+        if flux_period_curr is None:
+            flux_period_curr = self.parameters.flux_period_current
+        curr = self.parameters.current
+        return _current_to_flux(curr, half_flux_curr, flux_period_curr)
