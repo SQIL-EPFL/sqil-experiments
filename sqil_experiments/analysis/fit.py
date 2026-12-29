@@ -1,8 +1,9 @@
+from functools import lru_cache
 from typing import Literal
 
 import numpy as np
 import sqil_core as sqil
-from scipy.signal import find_peaks, savgol_filter
+from scipy.ndimage import gaussian_filter1d, median_filter
 from sqil_core.fit import FitQuality, FitResult
 
 
@@ -71,130 +72,153 @@ def find_shared_peak(freq, mag, phase, full_output=False) -> FitResult:
     return fit_res if not full_output else (fit_res, selected_fit_trace)
 
 
-def find_peak_candidates(
-    x_data: np.ndarray,
-    y_data: np.ndarray,
-    prominence_sigma: float = 4.0,
-    smooth_window: int = 7,
-) -> list[dict]:
+def _robust_sigma(r: np.ndarray) -> float:
+    """MAD-based standard deviation, floored to avoid division by zero."""
+    sigma = 1.4826 * np.median(np.abs(r - np.median(r)))
+    return max(sigma, np.finfo(float).tiny)
+
+
+def _normalised_quadratures(z: np.ndarray, clip_sigma: float) -> np.ndarray:
     """
-    Find statistically significant peaks and dips.
+    Rotate the mean signal onto the real axis, so the two columns are amplitude
+    and phase noise, then scale each to unit white noise.
 
-    Returns candidates sorted by prominence.
+    Isolated outliers are limited to ``clip_sigma`` from the local median.
     """
+    z = z * np.exp(-1j * np.angle(np.median(z.real) + 1j * np.median(z.imag)))
+    columns = []
+    for q in (z.real, z.imag):
+        q = q / (_robust_sigma(np.diff(q)) / np.sqrt(2))
+        local = median_filter(q, size=5, mode="nearest")
+        q = local + np.clip(q - local, -clip_sigma, clip_sigma)
+        columns.append(q - np.median(q))
+    return np.column_stack(columns)
 
-    x = np.asarray(x_data)
-    y = np.asarray(y_data)
 
-    if len(x) < 5 or len(y) != len(x):
-        return []
+@lru_cache(maxsize=128)
+def _line_templates(n: int, width: float) -> tuple[np.ndarray, np.ndarray]:
+    """
+    Unit-norm Gaussian templates centred on every point (one per row).
 
-    if not np.all(np.isfinite(x)) or not np.all(np.isfinite(y)):
-        return []
-
-    # Smooth slightly to suppress isolated noise.
-    window = min(smooth_window, len(y) if len(y) % 2 else len(y) - 1)
-
-    if window >= 5:
-        y_smooth = savgol_filter(y, window, polyorder=2)
-    else:
-        y_smooth = y.copy()
-
-    # Estimate noise using residuals from the smoothed signal.
-    residual = y - y_smooth
-    noise = 1.4826 * np.median(np.abs(residual - np.median(residual)))
-
-    # Avoid a zero noise estimate.
-    noise = max(noise, np.finfo(float).eps)
-
-    candidates = []
-
-    for signal, is_peak in [
-        (y_smooth, True),
-        (-y_smooth, False),
-    ]:
-
-        indices, properties = find_peaks(
-            signal,
-            prominence=prominence_sigma * noise,
-        )
-
-        for i, prominence in zip(indices, properties["prominences"]):
-            candidates.append(
-                {
-                    "frequency": x[i],
-                    "prominence": prominence,
-                    "height": signal[i],
-                    "is_peak": is_peak,
-                    "index": i,
-                }
-            )
-
-    return sorted(
-        candidates,
-        key=lambda c: c["prominence"],
-        reverse=True,
-    )
+    A local offset and slope are projected out of each one, so a smooth
+    background gives no response, including at the ends of the sweep.
+    """
+    half = int(np.ceil(4 * width))
+    templates = np.zeros((n, n))
+    norms = np.zeros(n)
+    for i in range(n):
+        a, b = max(0, i - half), min(n, i + half + 1)
+        t = (np.arange(a, b) - i) / width
+        g = np.exp(-0.5 * t**2)
+        slope = t - t.mean()
+        g = g - g.mean()
+        g = g - slope * (g @ slope) / (slope @ slope)
+        norms[i] = np.sqrt(g @ g)
+        templates[i, a:b] = g / norms[i]
+    return templates, norms
 
 
 def find_shared_peak_estimate(
     x_data: np.ndarray,
     y_data: np.ndarray,
-    x_tol: float = 0.01,
-    prominence_sigma: float = 5.0,
-    min_relative_prominence: float = 0.5,
-) -> float | None:
+    snr_threshold: float = 5.0,
+    ambiguity: float = 0.85,
+    max_width_frac: float = 0.06,
+    clip_sigma: float = 3.0,
+    return_info: bool = False,
+):
+    """
+    Locate a single qubit line in complex two-tone spectroscopy data.
 
-    mag = np.abs(y_data)
-    phase = np.unwrap(np.angle(y_data))
+    Assumes a roughly uniform frequency grid.
 
-    mag_candidates = find_peak_candidates(
-        x_data, mag, prominence_sigma=prominence_sigma
+    1. Rotate to amplitude/phase, scale each to unit noise, limit outliers.
+    2. Fit a Gaussian line on a local offset and slope at every position, for
+       a range of widths, and combine both quadratures into one SNR. Peaks,
+       dips and dispersive shapes are all handled.
+    3. Measure the noise separately for each width, after subtracting the best
+       line, so slow drift is not mistaken for a broad line.
+    4. Return ``None`` if the SNR is too low or a second line is comparable.
+    5. Move to the tip of the line, using lighter smoothing than the fit, so
+       a one-sided tail pulls the result less.
+
+    Parameters
+    ----------
+    snr_threshold : minimum SNR. In simulated white noise, 5 gives a false
+        line in about 1% of sweeps or fewer; raise it for drifting data.
+    ambiguity : reject if a second line exceeds this fraction of the best SNR.
+    max_width_frac : widest Gaussian sigma searched, as a fraction of the sweep.
+    clip_sigma : limit on isolated outliers, in units of the noise.
+    return_info : also return a dict with the SNRs, best position and width,
+        filled in even when the line is rejected.
+    """
+    x = np.asarray(x_data, dtype=float)
+    z = np.asarray(y_data, dtype=complex)
+    n = len(x)
+    info = {
+        "snr": 0.0,
+        "second_snr": 0.0,
+        "width_points": None,
+        "index": None,
+        "frequency": None,
+    }
+
+    def _out(value):
+        return (value, info) if return_info else value
+
+    if (
+        n < 21
+        or z.shape != (n,)
+        or not (np.all(np.isfinite(x)) and np.all(np.isfinite(z)))
+    ):
+        return _out(None)
+
+    q = _normalised_quadratures(z, clip_sigma)
+    max_width = max(2.0, max_width_frac * n)
+    widths = np.geomspace(1.0, max_width, int(np.ceil(2 * np.log2(max_width))) + 1)
+    banks = [_line_templates(n, float(w)) for w in widths]
+    points = np.arange(n)
+
+    def _response(signal):
+        return np.array([templates @ signal for templates, _ in banks])
+
+    def _noise(response):
+        # Never below the white-noise level; larger where drift dominates.
+        return np.maximum(
+            1.0, 1.4826 * np.median(np.abs(response), axis=1, keepdims=True)
+        )
+
+    def _snr(response, noise):
+        return np.sqrt(np.sum((response / noise) ** 2, axis=2))
+
+    response = _response(q)
+    noise = _noise(response)
+    for _ in range(3):  # the best line and the noise level depend on each other
+        j, i = np.unravel_index(np.argmax(_snr(response, noise)), response.shape[:2])
+        amplitude = response[j, i] / banks[j][1][i]
+        line = np.exp(-0.5 * ((points - i) / widths[j]) ** 2)[:, None] * amplitude
+        residual = _response(q - line)
+        noise = _noise(residual)
+
+    snr = float(_snr(response, noise)[j, i])
+    away = np.abs(points - i) > 4 * widths[j] + 2
+    second = float(_snr(residual, noise)[:, away].max()) if away.any() else 0.0
+
+    # Project onto the direction the line moves in, then find its local tip.
+    direction = response[j, i] / np.linalg.norm(response[j, i])
+    trace = gaussian_filter1d(q @ direction, 0.5 * widths[j], mode="nearest")
+    reach = max(1, int(round(1.5 * widths[j])))
+    start = max(0, i - reach)
+    i = start + int(np.argmax(trace[start : i + reach + 1]))
+
+    info.update(
+        snr=snr,
+        second_snr=second,
+        width_points=float(widths[j]),
+        index=int(i),
+        frequency=float(x[i]),
     )
 
-    phase_candidates = find_peak_candidates(
-        x_data, phase, prominence_sigma=prominence_sigma
-    )
-
-    if not mag_candidates or not phase_candidates:
-        return None
-
-    best_mag = mag_candidates[0]["prominence"]
-    best_phase = phase_candidates[0]["prominence"]
-
-    matches = []
-
-    for m in mag_candidates:
-        for p in phase_candidates:
-
-            # Reject candidates that are weak compared to
-            # the strongest candidate in their own signal.
-            if m["prominence"] < min_relative_prominence * best_mag:
-                continue
-
-            if p["prominence"] < min_relative_prominence * best_phase:
-                continue
-
-            frequency_scale = abs((m["frequency"] + p["frequency"]) / 2)
-
-            if frequency_scale == 0:
-                continue
-
-            relative_difference = abs(m["frequency"] - p["frequency"]) / frequency_scale
-
-            if relative_difference <= x_tol:
-                matches.append((m, p))
-
-    if not matches:
-        return None
-
-    # Prefer candidates that are strong in both signals.
-    best_match = max(
-        matches,
-        key=lambda pair: min(
-            pair[0]["prominence"] / best_mag,
-            pair[1]["prominence"] / best_phase,
-        ),
-    )
-
-    return (best_match[0]["frequency"] + best_match[1]["frequency"]) / 2
+    if snr < snr_threshold or second > ambiguity * snr:
+        return _out(None)
+    return _out(float(x[i]))
